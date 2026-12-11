@@ -36,7 +36,38 @@ static uint64_t value(const View& v,const wchar_t* name){
     }
     return UINT64_MAX;
 }
+static void checkUnits(){
+    assert(formatSize(0,true)==L"0\u00a0o");
+    assert(formatSize(1023,false)==L"1023\u00a0B");
+    assert(formatSize(1024,true)==L"1\u00a0Ko");
+    assert(formatSize(1536,true)==L"1,5\u00a0Ko");
+    assert(formatSize(1536,false)==L"1.5\u00a0KB");
+    assert(formatSize(1055,true)==L"1,03\u00a0Ko");
+    assert(formatSize((1ULL<<20)-1,true)==L"1\u00a0Mo");
+    assert(formatSize(1ULL<<20,false)==L"1\u00a0MB");
+    assert(formatSize(15ULL<<29,true)==L"7,5\u00a0Go");
+    assert(formatSize(25ULL<<39,true)==L"12,5\u00a0To");
+    assert(formatSize(500ULL<<40,false)==L"500\u00a0TB");
+    assert(formatSize(1ULL<<50,true)==L"1\u00a0Po");
+    assert(formatSize(1ULL<<60,false)==L"1\u00a0EB");
+    assert(formatSize(UINT64_MAX,false)==L"16\u00a0EB");
+    assert(formatSize(1048576)==formatSize(1048577));
+}
+static std::wstring label(const View& v,const wchar_t* name){
+    for(auto& row:v.rows) if(row.path==v.root+name){
+        PROPVARIANT text{};
+#pragma warning(suppress:4996)
+        auto hr=v.folder->GetViewProperty(row.pidl.get(),displayKey,&text);
+        std::wstring result;
+        if(SUCCEEDED(hr) && text.vt==VT_LPWSTR && text.pwszVal) result=text.pwszVal;
+        PropVariantClear(&text);
+        return result;
+    }
+    return {};
+}
+
 int wmain(int argc, wchar_t** argv){
+    checkUnits();
     if(argc!=3) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -62,6 +93,9 @@ int wmain(int argc, wchar_t** argv){
     App app;
     assert(app.init());
     runFor(app,h,1000);
+    assert(label(v,L"A empty")==formatSize(0));
+    assert(label(v,L"B documents")==formatSize(1536));
+    assert(label(v,L"C photos")==formatSize(3145728));
     assert(value(v,L"A empty")==0);
     assert(value(v,L"B documents")==1536);
     assert(value(v,L"C photos")==3145728);
@@ -101,10 +135,12 @@ int wmain(int argc, wchar_t** argv){
             wprintf(L"asc %d -> empty=%d small=%d medium=%d large=%d sizeFirst=%d\n",asc,d,b,c,z,sizeFirst(v.folder.Get()));
             fflush(stdout);
             assert(sizeFirst(v.folder.Get()) && d>=0 && b>=0 && c>=0 && z>=0);
+            const int a=position(L"Middle 1"),bigger=position(L"Middle 2");
+            assert(a>=0 && bigger>=0 && (asc ? a<bigger : a>bigger));
             assert(asc ? (d<b && b<c && c<z) : (d>b && b>c && c>z));
         };
         assert(value(v,L"Z last")==UINT64_MAX);
-        sort(PKEY_Size,SORT_DESCENDING);
+        sort(displayKey,SORT_ASCENDING);
         runFor(app,h,3300);
         check(false);
         const auto growth=root+L"D.ext\\temp.bin";
@@ -120,7 +156,7 @@ int wmain(int argc, wchar_t** argv){
         assert(afterGrowth==0);
         runFor(app,h,3200);
         check(false);
-        sort(PKEY_Size,SORT_ASCENDING);
+        sort(displayKey,SORT_ASCENDING);
         runFor(app,h,3000);
         check(true);
         int n=0, measured=0;
@@ -141,7 +177,17 @@ int wmain(int argc, wchar_t** argv){
         runFor(app,h,1200);
         assert(!sizeFirst(v.folder.Get()) && position(L"B documents")<position(L"C photos"));
     }
+    adaptive=false;refresh=true;
+    runFor(app,h,800);
+    auto native=reader.read(h);
+    assert(native.hasSize && value(native,L"B documents")==1536);
+    adaptive=true;refresh=true;
+    runFor(app,h,800);
+    assert(label(v,L"B documents")==formatSize(1536));
+    paused=true;refresh=true;
     runFor(app,nullptr,400);
+    assert(reader.read(h).hasSize);
+    wprintf(L"Adaptive and native views, exact sorting and restoration OK\n");
     wprintf(L"OK suspend\n");
     return 0;
 }

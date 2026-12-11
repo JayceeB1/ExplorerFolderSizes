@@ -12,6 +12,7 @@
 #include <initguid.h>
 #include <propkey.h>
 #include "size.h"
+#include "column.h"
 using Microsoft::WRL::ComPtr;
 using std::wstring;
 
@@ -24,7 +25,7 @@ struct View {
     wstring root;
     std::vector<Row> rows;
     ComPtr<IFolderView2> folder;
-    bool hasSize=false;
+    bool hasSize=false, adaptive=false;
     bool current() const;
     // The property belongs to the Explorer view only. Never write to the file.
     bool publish(const Row& row,const Size* size,bool* changed=nullptr) const {
@@ -37,6 +38,7 @@ struct View {
 #pragma warning(push)
 #pragma warning(disable:4996)
         const auto key=reinterpret_cast<PCUITEMID_CHILD>(row.pidl.get());
+        if(adaptive) publishLabel(folder.Get(),key,value.vt ? formatSize(value.uhVal.QuadPart) : wstring{});
         HRESULT hr=folder->GetViewProperty(key,PKEY_Size,&old);
         bool same=SUCCEEDED(hr) && value.vt==old.vt &&
                   (!value.vt || value.uhVal.QuadPart==old.uhVal.QuadPart);
@@ -124,7 +126,7 @@ public:
             if(FAILED(request->AddProperty(prop))) return false;
         return true;
     }
-    View read(HWND owner){
+    View read(HWND owner,UnitColumn* units=nullptr){
         View v;
         v.owner=owner; v.list=findList(owner);
         if(!v.list) return {};
@@ -141,6 +143,7 @@ public:
         v.root=itemName(dir.Get(),SIGDN_FILESYSPATH);
         if(!localPath(v.root)) return {};
         if(v.root.back()!=L'\\') v.root+=L'\\';
+        if(units) v.adaptive=units->attach(folder.Get(),v.list,v.root);
         ComPtr<IUIAutomationElement> list;
         ComPtr<IUIAutomationElementArray> items;
         if(FAILED(ui->ElementFromHandle(v.list,&list)) || !list ||
@@ -158,10 +161,10 @@ public:
                FAILED(el->get_CachedBoundingRectangle(&r))) continue;
             if(type==UIA_HeaderControlTypeId){
                 ComPtr<IUIAutomationElement> col;
-                RECT h{};
-                if(FAILED(el->FindFirst(TreeScope_Children,sizeId.Get(),&col)) || !col ||
-                   FAILED(col->get_CurrentBoundingRectangle(&h)) ||
-                   h.bottom>=rect.bottom) return {};
+                RECT h=r;
+                if(!v.adaptive && (FAILED(el->FindFirst(TreeScope_Children,sizeId.Get(),&col)) || !col ||
+                   FAILED(col->get_CurrentBoundingRectangle(&h)))) return {};
+                if(h.bottom>=rect.bottom) return {};
                 top=h.bottom;
                 column=true;
                 v.hasSize=true;
@@ -175,11 +178,13 @@ public:
             long index=wcstol(id.s,&end,10);
             if(*end || index<0) continue;
             // Resolve the actual item, even with localized names or hidden file extensions.
-            ComPtr<IShellItem> item;
+            ComPtr<IShellItem2> item;
             SFGAOF flags{};
             if(FAILED(folder->GetItem(index,IID_PPV_ARGS(&item))) || !item ||
                FAILED(item->GetAttributes(SFGAO_FOLDER|SFGAO_FILESYSTEM|SFGAO_STREAM,&flags)) ||
-               flags!=(SFGAO_FOLDER|SFGAO_FILESYSTEM) || itemName(item.Get(),SIGDN_NORMALDISPLAY)!=name.s) continue;
+               !(flags&SFGAO_FILESYSTEM) || itemName(item.Get(),SIGDN_NORMALDISPLAY)!=name.s) continue;
+            bool directory=(flags&(SFGAO_FOLDER|SFGAO_STREAM))==SFGAO_FOLDER;
+            if(!directory && !v.adaptive) continue;
             auto path=itemName(item.Get(),SIGDN_FILESYSPATH);
             if(path.size()<=v.root.size() || _wcsnicmp(path.c_str(),v.root.c_str(),v.root.size()) ||
                path.find(L'\\',v.root.size())!=wstring::npos) continue;
@@ -187,7 +192,14 @@ public:
             if(FAILED(SHGetIDListFromObject(item.Get(),&absolute)) || !absolute) continue;
             auto leaf=ILClone(ILFindLastID(absolute));
             CoTaskMemFree(absolute);
-            if(leaf) v.rows.push_back({std::move(path),{leaf,CoTaskMemFree}});
+            if(!leaf) continue;
+            Row row{std::move(path),{leaf,CoTaskMemFree}};
+            if(directory) v.rows.push_back(std::move(row));
+            else {
+                ULONGLONG bytes{};
+                if(SUCCEEDED(item->GetUInt64(PKEY_Size,&bytes)))
+                    publishLabel(folder.Get(),leaf,formatSize(bytes));
+            }
         }
         return v;
     }
