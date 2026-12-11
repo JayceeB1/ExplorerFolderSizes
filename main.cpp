@@ -10,6 +10,7 @@ constexpr wchar_t startupKey[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\R
 constexpr wchar_t appId[]=L"ExplorerFolderSizes";
 constexpr UINT trayEvent=WM_APP+1;
 UINT taskbarCreated;
+bool adaptive=true;
 bool paused=false, refresh=false, updating=false;
 HWND host=nullptr;
 NOTIFYICONDATAW icon{};
@@ -29,10 +30,11 @@ void toggleStartup(){
 }
 void menu(){
     HMENU m=CreatePopupMenu();
-    AppendMenuW(m,MF_STRING|MF_DISABLED,0,tr(L"Explorer Folder Sizes  ·  1.1", L"Taille des dossiers  ·  1.1"));
+    AppendMenuW(m,MF_STRING|MF_DISABLED,0,tr(L"Explorer Folder Sizes  ·  1.2", L"Taille des dossiers  ·  1.2"));
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING,1,paused ? tr(L"Resume", L"Reprendre") : tr(L"Pause", L"Mettre en pause"));
     AppendMenuW(m,MF_STRING|(paused?MF_GRAYED:0),2,tr(L"Recalculate sizes", L"Recalculer les tailles"));
+    AppendMenuW(m,MF_STRING|(adaptive?MF_CHECKED:0),5,tr(L"Adaptive units", L"Unités adaptatives"));
     AppendMenuW(m,MF_STRING|(startup()?MF_CHECKED:0),3,tr(L"Start at sign-in", L"Lancer à l’ouverture de session"));
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING,4,tr(L"Exit", L"Quitter"));
@@ -47,6 +49,7 @@ void menu(){
         Shell_NotifyIconW(NIM_MODIFY,&icon);
         refresh=true;
     }
+    if(command==5){adaptive=!adaptive;refresh=true;}
     if(command==2) refresh=true;
     if(command==3) toggleStartup();
     if(command==4) PostMessageW(host,WM_CLOSE,0,0);
@@ -73,6 +76,7 @@ void CALLBACK onViewEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG,LONG,DWORD,DW
 }
 
 class App {
+    UnitColumn units;
     Engine engine;
     explorer::Reader reader;
     HWND current{};
@@ -93,7 +97,7 @@ public:
     ~App(){follow(nullptr);}
     void tick(HWND w){
         const auto now=GetTickCount64();
-        if(refresh){engine.reset(); current=nullptr; refresh=false;}
+        if(refresh){units.restore();engine.reset(); current=nullptr; refresh=false;}
         if(paused || !w || !windowClass(w,L"CabinetWClass") || IsIconic(w)){
             if(current){engine.suspend(); current=nullptr; list=nullptr; follow(nullptr);}
             if(!inactive) inactive=now;
@@ -103,6 +107,8 @@ public:
         }
         inactive=0;
         HWND active=explorer::findList(w);
+        if(active!=list && current) units.restore();
+        if(units.syncOrder()) nextRead=0;
         if(current!=w || active!=list){
             engine.suspend();
             current=w; list=active;
@@ -110,7 +116,8 @@ public:
         }
         if(now>=nextRead || (now-lastRead>=320 && (moved || engine.orderChanged()))){
             moved=false; lastRead=now; nextRead=now+2400;
-            auto next=reader.read(w);
+            auto next=reader.read(w,adaptive ? &units : nullptr);
+            if(!next.adaptive) units.restore();
             if(active!=explorer::findList(w) || (!next.rows.empty() && !next.current())){
                 engine.suspend(); nextRead=0;
                 return;
